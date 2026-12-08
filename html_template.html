@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+	<head>
+		<meta charset="UTF-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+		<title>机场流量余额</title>
+		<script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+		<style>
+			* {
+				margin: 0;
+				padding: 0;
+				box-sizing: border-box;
+			}
+
+			body {
+				width: 100vw;
+				height: 100vh;
+				overflow: hidden;
+				background: transparent;
+				font-family: "Microsoft YaHei", "Segoe UI", Arial, sans-serif;
+				display: flex;
+				align-items: center;
+				justify-content: center;
+				color: #ffffff;
+			}
+
+			.container {
+				width: 100%;
+				height: 100%;
+				padding: 20px;
+				display: flex;
+				flex-direction: column;
+				align-items: center;
+				justify-content: center;
+				gap: 14px;
+			}
+
+			/* 第一行：网络名称（大号加粗） */
+			.network-name {
+				font-size: 36px;
+				font-weight: 700;
+				letter-spacing: 1px;
+			}
+
+			/* 第二行：已用流量 / 总量 · 到期日期 */
+			.traffic-line {
+				font-size: 20px;
+				letter-spacing: 1px;
+			}
+
+			.traffic-line .accent {
+				color: var(--theme-color, #007acc);
+				font-weight: bold;
+			}
+
+			/* 第三行：更新时间（小号灰色） */
+			.updated-line {
+				font-size: 12px;
+				color: #a0a0a0;
+			}
+
+			.updated-line.error-line {
+				color: #f0b429;
+			}
+		</style>
+	</head>
+	<body>
+		<div class="container">
+			<div class="network-name" id="networkName">--</div>
+			<div class="traffic-line" id="trafficInfo">--</div>
+			<div class="updated-line" id="updateInfo">正在获取流量数据…</div>
+		</div>
+
+		<script>
+			// ==================== 配置 ====================
+			// 订阅链接（打开后是 base64 节点列表，不是流量 JSON）。
+			// 若它返回的是流量 JSON，本控件直接展示；否则提示需要机场流量查询接口。
+			const API_URL =
+				"https://popcornlab.de/api/v1/miaomiao?OuO=a526e85f98feba0c24f3badca64f4c29";
+
+			// 自动刷新间隔：5 分钟
+			const REFRESH_INTERVAL = 5 * 60 * 1000;
+
+			// 请求超时时间：10 秒
+			const REQUEST_TIMEOUT = 10 * 1000;
+
+			// 持久化属性：缓存最近一次成功的流量数据
+			const PERSISTENT_DATA_PROPERTY = "airportTrafficData";
+
+			// WebChannel和bridge对象
+			let bridge = null;
+			// 最近一次成功获取数据的时间戳
+			let lastFetchedAt = 0;
+
+			// 初始化WebChannel（保留）
+			function initWebChannel() {
+				if (typeof qt === "undefined" || !qt.webChannelTransport) {
+					console.error("错误: qt.webChannelTransport 不可用");
+					return;
+				}
+
+				new QWebChannel(qt.webChannelTransport, function (channel) {
+					bridge = channel.objects.bridge;
+
+					if (!bridge) {
+						console.error("错误: bridge对象未找到");
+						return;
+					}
+
+					console.log("✅ WebChannel初始化成功");
+
+					// 连接响应式属性变化信号
+					if (bridge.unitInfoChanged) {
+						bridge.unitInfoChanged.connect(function () {
+							console.log("🔄 小组件基础信息已更新（响应式）");
+						});
+					}
+
+					if (bridge.smtcMediaInfoChanged) {
+						bridge.smtcMediaInfoChanged.connect(function () {
+							console.log("🔄 SMTC媒体信息已更新（响应式）");
+						});
+					}
+
+					// 连接持久化属性加载完成信号
+					if (bridge.persistentPropertyLoaded) {
+						bridge.persistentPropertyLoaded.connect(function (name, value) {
+							console.log("📦 持久化属性已加载:", name, value);
+							onPersistentPropertyLoaded(name, value);
+						});
+					}
+
+					// 初始化数据
+					init();
+				});
+			}
+
+			// 初始化（保留原有流程，注册持久化属性 + 获取主题色）
+			async function init() {
+				// 注册持久化属性（在页面加载时调用）
+				if (bridge.registerPersistentProperty) {
+					try {
+						// 注册流量数据缓存属性，默认值为空
+						bridge.registerPersistentProperty(
+							PERSISTENT_DATA_PROPERTY,
+							JSON.stringify(null)
+						);
+						console.log("✅ 持久化属性已注册:", PERSISTENT_DATA_PROPERTY);
+					} catch (e) {
+						console.error("注册持久化属性失败:", e);
+					}
+				}
+
+				// 获取主题色并应用到 CSS 变量
+				if (bridge.getThemeColor) {
+					try {
+						const color = await bridge.getThemeColor();
+						if (color) {
+							document.documentElement.style.setProperty(
+								"--theme-color",
+								color
+							);
+						}
+					} catch (e) {
+						console.error("获取主题色失败:", e);
+					}
+				}
+
+				// 每 5 分钟自动刷新流量数据
+				setInterval(fetchTrafficData, REFRESH_INTERVAL);
+				// 每分钟刷新一次“X 小时前”的文本，保持新鲜
+				setInterval(updateUpdateTime, 60 * 1000);
+
+				// 首次获取流量数据
+				fetchTrafficData();
+			}
+
+			// ==================== 新增：获取机场流量数据 ====================
+			async function fetchTrafficData() {
+				console.log("📡 开始获取机场流量数据...");
+
+				const controller = new AbortController();
+				const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT);
+
+				try {
+					const response = await fetch(API_URL, {
+						method: "GET",
+						cache: "no-store",
+						headers: { Accept: "*/*" },
+						signal: controller.signal,
+					});
+
+					if (!response.ok) {
+						throw new Error("HTTP " + response.status);
+					}
+
+					// 订阅链接可能返回节点列表（base64/文本）而非流量 JSON，
+					// 先读文本，尝试解析为 JSON，失败则按“非流量数据”处理
+					const text = await response.text();
+					let json;
+					try {
+						json = JSON.parse(text);
+					} catch (e) {
+						renderNotTraffic(text);
+						return;
+					}
+
+					const data = parseTrafficData(json);
+
+					if (data.used == null || data.total == null) {
+						renderNotTraffic(text);
+						return;
+					}
+
+					// 记录更新时间并写入持久化缓存
+					data.fetchedAt = Date.now();
+					lastFetchedAt = data.fetchedAt;
+					saveCache(data);
+
+					renderData(data);
+					console.log("✅ 流量数据获取成功");
+				} catch (e) {
+					console.error("获取流量数据失败:", e);
+					renderError();
+				} finally {
+					clearTimeout(timeout);
+				}
+			}
+
+			// 解析各种机场面板的常见返回格式
+			function parseTrafficData(json) {
+				const root =
+					json && typeof json.data === "object" ? json.data : json || {};
+				const user = root.user || root.userinfo || root.subscribe || root;
+
+				// 已用流量（字节）
+				let used = toNumber(
+					pick(user, [
+						"usedTraffic",
+						"trafficUsed",
+						"used_traffic",
+						"used",
+						"downloaded",
+						"download",
+					])
+				);
+
+				// 部分面板把上传/下载分开存放（u 上行 + d 下行）
+				const up = toNumber(pick(user, ["u", "upload", "uploaded"]));
+				const down = toNumber(pick(user, ["d", "download", "downloaded"]));
+				if (used == null && (up != null || down != null)) {
+					used = (down || 0) + (up || 0);
+				}
+
+				// 总流量（字节）
+				const total = toNumber(
+					pick(user, [
+						"totalTraffic",
+						"transfer_enable",
+						"transferEnable",
+						"trafficTotal",
+						"total_traffic",
+						"total",
+						"transfer",
+					])
+				);
+
+				// 到期时间
+				const expire = pick(user, [
+					"expired_at",
+					"expiry_date",
+					"expiryDate",
+					"expire_at",
+					"expireAt",
+					"expire_time",
+					"expireTime",
+					"end_time",
+					"endTime",
+					"expire",
+				]);
+
+				// 网络名称
+				let name = pick(root, [
+					"networkName",
+					"network_name",
+					"site_name",
+					"siteName",
+					"name",
+					"title",
+					"token_name",
+					"tokenName",
+					"plan",
+					"plan_name",
+					"planName",
+				]);
+				if (!name) name = pick(user, ["name", "nickname"]);
+
+				return {
+					name: name ? String(name) : "机场",
+					used: used,
+					total: total,
+					expire: normalizeDate(expire),
+				};
+			}
+
+			// 从对象中按候选 key 依次取值
+			function pick(obj, keys) {
+				if (!obj || typeof obj !== "object") return undefined;
+				for (const key of keys) {
+					if (
+						obj[key] !== undefined &&
+						obj[key] !== null &&
+						obj[key] !== ""
+					) {
+						return obj[key];
+					}
+				}
+				return undefined;
+			}
+
+			// 转为字节数（数字 / 纯数字字符串 / 带单位字符串）
+			function toNumber(value) {
+				if (value === undefined || value === null) return null;
+				if (typeof value === "number") return value;
+				const str = String(value).trim();
+				if (str === "") return null;
+				if (/^\d+(\.\d+)?$/.test(str)) return Number(str);
+				// 带单位，如 "5.7GB" / "1024MB"
+				const match = str.match(/^([\d.]+)\s*(B|KB|MB|GB|TB)$/i);
+				if (match) {
+					const units = {
+						B: 1,
+						KB: 1024,
+						MB: 1024 ** 2,
+						GB: 1024 ** 3,
+						TB: 1024 ** 4,
+					};
+					return Number(match[1]) * units[match[2].toUpperCase()];
+				}
+				return null;
+			}
+
+			// 统一为 "YYYY-MM-DD"
+			function normalizeDate(value) {
+				if (value === undefined || value === null) return "";
+				if (typeof value === "number") {
+					const ms = value > 1e12 ? value : value * 1000;
+					return formatDate(new Date(ms));
+				}
+				const str = String(value);
+				const m = str.match(/(\d{4}-\d{2}-\d{2})/);
+				if (m) return m[1];
+				const d = new Date(str);
+				if (!isNaN(d.getTime())) return formatDate(d);
+				return str;
+			}
+
+			function formatDate(date) {
+				const y = date.getFullYear();
+				const m = String(date.getMonth() + 1).padStart(2, "0");
+				const d = String(date.getDate()).padStart(2, "0");
+				return y + "-" + m + "-" + d;
+			}
+
+			// ==================== 新增：界面渲染 ====================
+			function renderData(data) {
+				document.getElementById("networkName").textContent =
+					data.name || "机场";
+				document.getElementById("trafficInfo").innerHTML =
+					"<span class='accent'>" +
+					formatBytes(data.used) +
+					"</span> / " +
+					formatBytes(data.total) +
+					(data.expire
+						? " · <span class='accent'>" + data.expire + "</span>"
+						: "");
+
+				updateUpdateTime(false);
+			}
+
+			// 展示友好的失败提示（网络/HTTP/超时错误）
+			function renderError() {
+				// 未获取过数据则清空显示；否则保留缓存数据只提示出错
+				if (lastFetchedAt === 0) {
+					document.getElementById("networkName").textContent =
+						"无法连接机场";
+					document.getElementById("trafficInfo").textContent = "--";
+					const statusEl = document.getElementById("updateInfo");
+					statusEl.textContent = "网络请求失败，每 5 分钟自动重试";
+					statusEl.classList.add("error-line");
+					return;
+				}
+				updateUpdateTime(true);
+			}
+
+			// 订阅链接返回的不是流量 JSON（通常是 base64 节点列表）
+			function renderNotTraffic(text) {
+				const statusEl = document.getElementById("updateInfo");
+				if (lastFetchedAt === 0) {
+					// 从未获取过流量数据：给出说明，等待机场流量接口
+					document.getElementById("networkName").textContent = "机场";
+					document.getElementById("trafficInfo").textContent = "--";
+					statusEl.textContent =
+						"订阅链接仅含节点列表，未包含流量；请提供机场流量查询接口";
+				} else {
+					// 有缓存数据：保留显示，提示本次响应非流量数据
+					statusEl.textContent =
+						"本次响应非流量数据 · 上次更新 " + timeAgo(lastFetchedAt);
+				}
+				statusEl.classList.add("error-line");
+			}
+
+			// 更新时间行：显示“X 小时前”
+			function updateUpdateTime(fromCache) {
+				const statusEl = document.getElementById("updateInfo");
+				if (lastFetchedAt <= 0) {
+					statusEl.textContent = "正在获取流量数据…";
+					statusEl.classList.remove("error-line");
+					return;
+				}
+				statusEl.textContent = fromCache
+					? "网络请求失败 · 上次更新 " + timeAgo(lastFetchedAt)
+					: "更新于 " + timeAgo(lastFetchedAt);
+				if (fromCache) {
+					statusEl.classList.add("error-line");
+				} else {
+					statusEl.classList.remove("error-line");
+				}
+			}
+
+			function timeAgo(ts) {
+				const diff = Math.floor((Date.now() - ts) / 1000);
+				if (diff < 60) return "刚刚";
+				if (diff < 3600) return Math.floor(diff / 60) + " 分钟前";
+				const hours = Math.floor(diff / 3600);
+				if (hours < 24) return hours + " 小时前";
+				return Math.floor(hours / 24) + " 天前";
+			}
+
+			function formatBytes(bytes) {
+				if (bytes == null || isNaN(bytes)) return "--";
+				const units = ["B", "KB", "MB", "GB", "TB"];
+				let i = 0;
+				let v = Number(bytes);
+				while (v >= 1024 && i < units.length - 1) {
+					v /= 1024;
+					i++;
+				}
+				const s = v >= 100 ? v.toFixed(0) : v.toFixed(1).replace(/\.0$/, "");
+				return s + units[i];
+			}
+
+			// ==================== 保留：持久化存储机制 ====================
+			// 保存最近一次成功的流量数据到持久化属性
+			function saveCache(data) {
+				if (!bridge || !bridge.setPersistentProperty) {
+					console.warn("bridge或setPersistentProperty方法不可用");
+					return;
+				}
+				try {
+					bridge.setPersistentProperty(
+						PERSISTENT_DATA_PROPERTY,
+						JSON.stringify(data)
+					);
+					console.log("💾 流量数据已缓存");
+				} catch (e) {
+					console.error("保存缓存失败:", e);
+				}
+			}
+
+			// 持久化属性加载完成处理
+			function onPersistentPropertyLoaded(name, value) {
+				if (name !== PERSISTENT_DATA_PROPERTY) return;
+				try {
+					const cache = JSON.parse(value);
+					if (cache && cache.used != null && cache.total != null) {
+						lastFetchedAt = cache.fetchedAt || 0;
+						renderData(cache);
+						console.log("📥 已恢复缓存数据");
+					}
+				} catch (e) {
+					console.error("解析持久化属性值失败:", e);
+				}
+			}
+
+			// 页面加载完成后初始化WebChannel（保留）
+			window.addEventListener("DOMContentLoaded", function () {
+				console.log("页面加载完成，开始初始化WebChannel...");
+				// 延迟一下确保qt对象已准备好
+				setTimeout(initWebChannel, 100);
+			});
+		</script>
+	</body>
+</html>

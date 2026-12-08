@@ -1,0 +1,972 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+	<meta charset="UTF-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+	<title>MyCalendar - 日程排班表</title>
+	<script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+	<style>
+		/* ==================== 基础 ==================== */
+		* { margin: 0; padding: 0; box-sizing: border-box; }
+
+		:root {
+			--accent: #5b8def;          /* 主题强调色（Sapphire 可覆盖） */
+			--bg: #f7f6f3;              /* 看板浅米灰底色 */
+			--card: #ffffff;
+			--border: #e6e4df;
+			--text: #37352f;
+			--text-dim: #9b9a95;
+		}
+
+		html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg); font-family: "Microsoft YaHei", "Segoe UI", Arial, sans-serif; color: var(--text); }
+
+		/* 拖拽期间禁止文本选中 */
+		body.no-select { user-select: none; -webkit-user-select: none; }
+
+		#app { width: 100%; height: 100%; display: flex; flex-direction: row; }
+
+		/* ==================== 左侧任务库（1/5 宽） ==================== */
+		#taskLibrary {
+			flex: 0 0 20%; min-width: 120px; height: 100%;
+			display: flex; flex-direction: column; padding: 10px; gap: 8px;
+			border-right: 1px solid var(--border); background: var(--bg); overflow: hidden;
+		}
+		.library-header { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+		.library-title { font-size: 14px; font-weight: 700; }
+		.btn-add {
+			border: none; background: var(--accent); color: #fff; border-radius: 6px;
+			width: 26px; height: 26px; font-size: 16px; line-height: 1; cursor: pointer; transition: filter .2s;
+		}
+		
+.btn-add:hover { filter: brightness(1.1); }
+
+/* 集成式快速添加行 */
+.quick-add { display: flex; align-items: center; gap: 6px; }
+.quick-input {
+	flex: 1; min-width: 0; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px;
+	background: var(--card); font-size: 12px; color: var(--text); outline: none;
+}
+.quick-input::placeholder { color: var(--text-dim); }
+.quick-input:focus { border-color: var(--accent); }
+.swatch-sm {
+	width: 20px; height: 20px; border-radius: 50%; cursor: pointer; flex: none;
+	border: 2px solid #fff; box-shadow: 0 0 0 1px var(--border);
+}
+.swatch-sm:hover { box-shadow: 0 0 0 2px var(--accent); }
+
+		.search-box {
+			width: 100%; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px;
+			background: var(--card); font-size: 12px; color: var(--text); outline: none;
+		}
+		.search-box::placeholder { color: var(--text-dim); }
+		.search-box:focus { border-color: var(--accent); }
+
+		#taskList { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-bottom: 4px; }
+		#taskList::-webkit-scrollbar { width: 4px; }
+		#taskList::-webkit-scrollbar-thumb { background: rgba(0,0,0,.15); border-radius: 4px; }
+
+		/* 垃圾箱 */
+		#trashBin {
+			border: 2px dashed #dcd8cf; border-radius: 8px; padding: 7px; text-align: center;
+			color: var(--text-dim); font-size: 11px; transition: all .15s; flex: none; user-select: none;
+		}
+		#trashBin.drop-target { border-color: #e5484d; background: #fdecec; color: #e5484d; font-weight: 600; }
+
+		.task-card {
+			background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+			box-shadow: 0 1px 3px rgba(0,0,0,.05); padding: 8px; cursor: grab; position: relative;
+			transition: box-shadow .2s, background .2s; user-select: none; -webkit-user-select: none;
+		}
+		.task-card:hover { box-shadow: 0 2px 8px rgba(0,0,0,.1); }
+		.task-card.selected { background: #edf2ff; border-color: var(--accent); }
+		.task-card .color-bar { position: absolute; left: 6px; top: 8px; bottom: 8px; width: 4px; border-radius: 3px; }
+		.task-name { font-size: 13px; font-weight: 600; margin-left: 14px; line-height: 1.3; }
+		.task-meta { font-size: 11px; color: var(--text-dim); margin-left: 14px; margin-top: 2px; }
+
+		.task-del {
+			position: absolute; top: 4px; right: 6px; border: none; background: transparent;
+			color: var(--text-dim); font-size: 12px; cursor: pointer; line-height: 1; display: none;
+		}
+		.task-card:hover .task-del { display: block; }
+		.task-del:hover { color: #e5484d; }
+
+		/* ==================== 右侧日历（4/5 宽） ==================== */
+		#calendar { flex: 1; height: 100%; display: flex; flex-direction: column; padding: 10px; gap: 8px; overflow: hidden; }
+
+		.topbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 2px; }
+		.topbar-left { display: flex; align-items: baseline; gap: 10px; }
+		.app-title { font-size: 15px; font-weight: 700; }
+		.app-sub { font-size: 11px; color: var(--text-dim); }
+		.topbar-right { display: flex; align-items: center; gap: 6px; }
+
+		.nav-btn, .tool-btn {
+			border: 1px solid var(--border); background: var(--card); color: var(--text); border-radius: 6px;
+			font-size: 12px; padding: 4px 8px; cursor: pointer; transition: background .2s;
+		}
+		.nav-btn:hover, .tool-btn:hover { background: #f0efeb; }
+		.nav-btn.accent { background: var(--accent); border-color: var(--accent); color: #fff; }
+		.nav-btn.accent:hover { filter: brightness(1.1); }
+		.week-label { font-size: 12px; color: var(--text-dim); min-width: 130px; text-align: center; }
+
+		#calendarGrid {
+			flex: 1; display: grid; grid-template-columns: 72px repeat(7, 1fr);
+			grid-auto-rows: minmax(36px, 1fr); overflow-y: auto; border: 1px solid var(--border);
+			border-radius: 10px; background: var(--card);
+		}
+		.cell-header {
+			background: #f1efe9; border: 1px solid var(--border); border-top: none; border-left: none;
+			padding: 4px 6px; text-align: center; font-size: 11px; color: var(--text); user-select: none;
+			position: sticky; top: 0; z-index: 2;
+		}
+		.cell-header .day-name { font-weight: 700; }
+		.cell-header .day-date { color: var(--text-dim); }
+		.cell-header.weekend { background: #f5efe6; }
+
+		.cell-shift {
+			background: #f1efe9; border: 1px solid var(--border); border-top: none; border-left: none;
+			padding: 4px 6px; text-align: center; font-size: 12px; font-weight: 600; color: var(--text); user-select: none;
+		}
+
+		.cell {
+			background: #fff; border: 1px solid var(--border); border-left: none; border-top: none;
+			padding: 3px; display: flex; flex-direction: column; gap: 3px; align-items: stretch;
+			min-height: 36px; transition: background .15s;
+		}
+		.cell.drop-target { background: #eef4ff; box-shadow: inset 0 0 0 2px var(--accent); }
+
+		.task-chip {
+			border-radius: 6px; padding: 2px 6px; font-size: 11px; color: #fff; cursor: grab;
+			user-select: none; -webkit-user-select: none; line-height: 1.4; box-shadow: 0 1px 2px rgba(0,0,0,.12);
+			transition: filter .15s;
+		}
+		.task-chip:hover { filter: brightness(1.1); }
+
+		.empty-hint { font-size: 10px; color: #d3d1cc; text-align: center; padding: 4px 0; pointer-events: none; }
+
+		/* ==================== 弹窗 / 确认框 / toast ==================== */
+		.modal-mask { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: none; align-items: center; justify-content: center; z-index: 100; }
+		.modal-mask.show { display: flex; }
+
+		.modal {
+			background: var(--card); border-radius: 12px; box-shadow: 0 8px 30px rgba(0,0,0,.18);
+			width: 320px; max-width: 92vw; padding: 16px; display: flex; flex-direction: column; gap: 10px;
+		}
+		.modal-title { font-size: 15px; font-weight: 700; }
+		.confirm-msg { font-size: 13px; color: var(--text); line-height: 1.6; white-space: pre-line; }
+
+		.form-row { display: flex; flex-direction: column; gap: 4px; }
+		.form-row label { font-size: 11px; color: var(--text-dim); }
+		.input {
+			border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 13px;
+			background: #fff; color: var(--text); outline: none;
+		}
+		.input:focus { border-color: var(--accent); }
+
+		.color-palette { display: flex; flex-wrap: wrap; gap: 6px; }
+		.swatch { width: 22px; height: 22px; border-radius: 50%; cursor: pointer; border: 2px solid transparent; transition: transform .15s; }
+		.swatch:hover { transform: scale(1.1); }
+		.swatch.active { border-color: #333; }
+
+		.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+		.btn { border: 1px solid var(--border); background: #fff; color: var(--text); border-radius: 8px; padding: 6px 14px; font-size: 12px; cursor: pointer; }
+		.btn:hover { background: #f0efeb; }
+		.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+		.btn.primary:hover { filter: brightness(1.1); }
+
+		.setting-group { display: flex; flex-direction: column; gap: 4px; }
+		.setting-row { display: flex; gap: 6px; }
+	.setting-col { flex-direction: column; gap: 4px; }
+		.setting-row .input { flex: 1; }
+		.setting-row .row-del { flex: 0 0 30px; }
+		.right-cols { flex: 1; display: flex; flex-direction: column; gap: 12px; }
+		.right-cols .setting-group:first-child { flex: 1; }
+
+		.import-input { display: none; }
+
+		/* 拖拽幽灵跟随 */
+		.drag-ghost {
+			position: fixed; z-index: 300; pointer-events: none; border-radius: 8px; padding: 5px 12px;
+			font-size: 12px; font-weight: 600; color: #fff; box-shadow: 0 8px 20px rgba(0,0,0,.2);
+		}
+		#toast {
+			position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #3a3a38;
+			color: #fff; padding: 8px 16px; border-radius: 8px; font-size: 12px; opacity: 0;
+			transition: opacity .25s; pointer-events: none; z-index: 320;
+		}
+	</style>
+</head>
+<body>
+	<!-- ==================== 布局 ==================== -->
+	<div id="app">
+		<!-- 左侧：任务库 -->
+		<aside id="taskLibrary">
+<div class="library-title">任务库</div>
+<input class="search-box" id="searchInput" placeholder="搜索任务…" />
+<div class="quick-add">
+	<input class="quick-input" id="newTaskName" placeholder="输入任务名，回车添加…" />
+	<div class="swatch-sm" id="newTaskColor" title="点我换色"></div>
+	<button class="btn-add" id="btnAddQuick" title="添加任务">＋</button>
+</div>
+			<div id="taskList"></div>
+			<!-- 垃圾箱：把日历里的任务拖到这里直接删除（连同所有排班） -->
+			<div id="trashBin" title="拖到此处删除任务">🗑 拖至此处删除</div>
+		</aside>
+
+		<!-- 右侧：日历安排表 -->
+		<main id="calendar">
+			<div class="topbar">
+				<div class="topbar-left">
+					<span class="app-title">选题和日历，同屏排期</span>
+					<span class="app-sub">选中任务后点格子，或直接拖拽到格子</span>
+				</div>
+				<div class="topbar-right">
+					<button class="tool-btn" id="btnExport">导出</button>
+					<button class="tool-btn" id="btnImport">导入</button>
+					<input class="import-input" type="file" id="importFile" accept=".json" />
+					<button class="tool-btn" id="btnSettings">自定义</button>
+					<button class="nav-btn" id="btnPrev">‹</button>
+					<span class="week-label" id="weekLabel">本周</span>
+					<button class="nav-btn" id="btnNext">›</button>
+					<button class="nav-btn accent" id="btnToday">今天</button>
+				</div>
+			</div>
+			<div id="calendarGrid"></div>
+		</main>
+	</div>
+
+	<!-- 任务编辑弹窗 -->
+	<div class="modal-mask" id="formMask">
+		<div class="modal">
+			<div class="modal-title" id="formTitle">添加任务</div>
+			<div class="form-row">
+				<label>任务名称</label>
+				<input class="input" id="fName" placeholder="如：选题 A" />
+			</div>
+			<div class="form-row">
+				<label>颜色</label>
+				<div class="color-palette" id="fPalette"></div>
+			</div>
+			<div class="form-row">
+				<label>平台 / 类型（可选）</label>
+				<input class="input" id="fPlatform" placeholder="如：视频 / 图文" />
+			</div>
+			<div class="form-row">
+				<label>日期（可选）</label>
+				<input class="input" type="date" id="fDate" />
+			</div>
+			<div class="form-row">
+				<label>附加说明（可选）</label>
+				<input class="input" id="fNote" placeholder="备注信息" />
+			</div>
+			<div class="modal-actions">
+				<button class="btn" id="fCancel">取消</button>
+				<button class="btn primary" id="fSave">保存</button>
+			</div>
+		</div>
+	</div>
+
+	<!-- 自定义（班次 / 星期）弹窗 -->
+	<div class="modal-mask" id="settingMask">
+		<div class="modal">
+			<div class="modal-title">自定义班次与星期</div>
+			<div class="right-cols">
+				<div class="setting-group">
+					<label>班次（日历行）</label>
+					<div id="shiftEditor"></div>
+				</div>
+				<div class="setting-group">
+					<label>星期（日历列）</label>
+					<div id="dayEditor"></div>
+				</div>
+			</div>
+			<div class="modal-actions">
+				<button class="btn" id="sCancel">取消</button>
+				<button class="btn primary" id="sSave">保存</button>
+			</div>
+		</div>
+	</div>
+
+	<!-- 通用确认框（替代原生 confirm） -->
+	<div class="modal-mask" id="confirmMask">
+		<div class="modal">
+			<div class="modal-title">确认</div>
+			<div class="confirm-msg" id="confirmMsg"></div>
+			<div class="modal-actions">
+				<button class="btn" id="confirmCancel">取消</button>
+				<button class="btn primary" id="confirmOk">确定</button>
+			</div>
+		</div>
+	</div>
+
+	<!-- toast 提示（替代原生 alert） -->
+	<div id="toast"></div>
+
+	<script>
+		/* ==================== 工具：toast / 确认框 ==================== */
+		let toastTimer = null;
+		function showToast(msg) {
+			const t = document.getElementById("toast");
+			t.textContent = msg;
+			t.style.opacity = 1;
+			clearTimeout(toastTimer);
+			toastTimer = setTimeout(() => { t.style.opacity = 0; }, 2200);
+		}
+
+		let confirmCb = null;
+		function showConfirm(msg, cb) {
+			confirmCb = cb;
+			document.getElementById("confirmMsg").textContent = msg;
+			document.getElementById("confirmMask").classList.add("show");
+		}
+		function closeConfirm() {
+			document.getElementById("confirmMask").classList.remove("show");
+			confirmCb = null;
+		}
+
+		/* ==================== WebChannel 与主题色 ==================== */
+		let bridge = null;
+		function initWebChannel() {
+			if (typeof qt === "undefined" || !qt.webChannelTransport) {
+				console.log("❕ 非宿主环境，跳过 WebChannel");
+				return;
+			}
+			new QWebChannel(qt.webChannelTransport, function (channel) {
+				bridge = channel.objects.bridge;
+				if (!bridge) { console.warn("⚠️ bridge 对象未找到"); return; }
+				console.log("✅ WebChannel 初始化成功");
+				if (bridge.getThemeColor) {
+					try {
+						bridge.getThemeColor(function (color) {
+							if (color) {
+								document.documentElement.style.setProperty("--accent", color);
+								renderAll();
+								console.log("🎨 主题色已应用:", color);
+							}
+						});
+					} catch (e) { console.error("获取主题色失败:", e); }
+				}
+			});
+		}
+
+		/* ==================== 数据模型（localStorage 持久化） ==================== */
+		const STORAGE_KEY = "MyCalendarData";
+		const WEEKDAY_SHORT = ["一","二","三","四","五","六","日"];
+		const PALETTE = [
+			"#5b8def", "#9b7bdb", "#f0a24a", "#e5484d",
+			"#7ec8a3", "#46a758", "#f4d35e", "#e9b6c4",
+			"#7a8699", "#12a3a8", "#8e7cd2", "#e07fae",
+		];
+
+		// 默认时间段（行标签：名称 / 小节 / 时间）。旧存档的字符串班次会被忽略，统一显示这些时段
+		const TIME_SLOTS = [
+			{ name: "第一大节", info: "（01,02小节）", time: "08:20–10:00" },
+			{ name: "第二大节", info: "（03,04小节）", time: "10:20–12:00" },
+			{ name: "第三大节", info: "（05,06小节）", time: "14:30–16:10" },
+			{ name: "第四大节", info: "（07,08小节）", time: "16:30–18:10" },
+			{ name: "第五大节", info: "（09,10小节）", time: "19:00–20:40" },
+		];
+
+		const DEFAULT_TASKS = [
+			{ id: "t1", name: "早班",   color: "#5b8def", platform: "轮班", date: "", note: "8:00-16:00" },
+			{ id: "t2", name: "中班",   color: "#9b7bdb", platform: "轮班", date: "", note: "16:00-0:00" },
+			{ id: "t3", name: "晚班",   color: "#f0a24a", platform: "轮班", date: "", note: "0:00-8:00"  },
+			{ id: "t4", name: "休息",   color: "#7ec8a3", platform: "休",   date: "", note: ""         },
+		];
+
+		let state = {
+			tasks: [],
+			shifts: TIME_SLOTS,
+			days: ["周一", "周二", "周三", "周四", "周五", "周六", "周日"],
+			schedule: {},       // schedule[si + "_" + dj] = [taskId, ...]
+		};
+
+		let weekOffset = 0;     // 视图周偏移
+		let editingId = null;   // 当前选中/编辑的任务 id
+		
+let pickedColor = PALETTE[0];
+let quickColor = PALETTE[0];   // 快速添加默认颜色
+
+		/* ==================== 本地读写 ==================== */
+		function loadData() {
+			try {
+				const raw = localStorage.getItem(STORAGE_KEY);
+				if (raw) {
+					const saved = JSON.parse(raw);
+					if (saved && Array.isArray(saved.tasks)) state = {
+						tasks: saved.tasks,
+						shifts: (Array.isArray(saved.shifts) && saved.shifts.length && !saved.shifts.some(x => typeof x === "string")) ? saved.shifts : TIME_SLOTS,
+						days: saved.days || state.days,
+						schedule: saved.schedule || {},
+					};
+					console.log("📦 已恢复本地数据");
+					return;
+				}
+			} catch (e) { console.error("读取本地数据失败:", e); }
+			state.tasks = DEFAULT_TASKS.map(t => ({ ...t }));
+			save();
+			console.log("🆕 已初始化默认任务");
+		}
+		function save() {
+			try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
+			catch (e) { console.error("保存本地数据失败:", e); }
+		}
+
+		/* ==================== 工具函数 ==================== */
+		function uid() { return "t" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
+		function textOn(color) {
+			const c = String(color || "#888888").replace("#", "");
+			const r = parseInt(c.slice(0, 2) || "88", 16), g = parseInt(c.slice(2, 4) || "88", 16), b = parseInt(c.slice(4, 6) || "88", 16);
+			return (r * 299 + g * 587 + b * 114) / 1000 > 150 ? "#37352f" : "#ffffff";
+		}
+		function taskById(id) { return state.tasks.find(t => t.id === id); }
+		function weekStart() {
+			const now = new Date();
+			const day = now.getDay() || 7;
+			const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (day - 1));
+			d.setDate(d.getDate() + weekOffset * 7);
+			return d;
+		}
+		function dtText(d) { return (d.getMonth() + 1) + "/" + d.getDate(); }
+
+		/* ==================== 渲染：任务库 ==================== */
+		function renderTasks() {
+			const list = document.getElementById("taskList");
+			const kw = (document.getElementById("searchInput").value || "").trim().toLowerCase();
+			list.innerHTML = "";
+
+			state.tasks.filter(t => !kw || (t.name || "").toLowerCase().includes(kw) ||
+					(t.platform || "").toLowerCase().includes(kw) || (t.note || "").toLowerCase().includes(kw))
+				.forEach(t => {
+					const card = document.createElement("div");
+					card.className = "task-card" + (t.id === editingId ? " selected" : "");
+					card.dataset.tid = t.id;   // 供手动拖拽取数据
+
+					const bar = document.createElement("div");
+					bar.className = "color-bar"; bar.style.background = t.color;
+
+					const name = document.createElement("div");
+					name.className = "task-name"; name.textContent = t.name || "未命名";
+
+					const meta = document.createElement("div");
+					meta.className = "task-meta";
+					meta.textContent = [t.platform, t.date].filter(Boolean).join(" · ") || "—";
+
+					const del = document.createElement("button");
+					del.className = "task-del"; del.textContent = "✕"; del.title = "删除任务（同时移除日历中所有安排）";
+					del.addEventListener("click", (e) => { e.stopPropagation(); deleteTask(t.id); });
+
+					// 单击选中（用于“点格子放入”兜底）
+					card.addEventListener("click", () => {
+						editingId = (editingId === t.id) ? t.id : t.id;
+						renderAll();
+					});
+					// 双击编辑
+					card.addEventListener("dblclick", () => openForm(t.id));
+
+					card.append(bar, name, meta, del);
+					list.appendChild(card);
+				});
+
+			if (!state.tasks.length) list.innerHTML = '<div class="empty-hint">暂无任务，点击 + 添加</div>';
+		}
+
+		/* ==================== 渲染：日历 ==================== */
+		function renderCalendar() {
+			const grid = document.getElementById("calendarGrid");
+			grid.innerHTML = "";
+
+			const ws = weekStart();
+			// 表头（班次列占位 + 星期列）
+			const headCell = document.createElement("div");
+			headCell.className = "cell-header"; headCell.textContent = "时间";
+			grid.appendChild(headCell);
+
+			state.days.forEach((dayName, j) => {
+				const dt = new Date(ws);
+				dt.setDate(dt.getDate() + j);
+				const header = document.createElement("div");
+				header.className = "cell-header" + (j >= 5 ? " weekend" : "");
+				header.innerHTML = '<div class="day-date">' + (dt.getMonth() + 1) + "/" + dt.getDate() + "</div><div class='day-name'></div>";
+				header.querySelector(".day-name").textContent = dayName + " " + WEEKDAY_SHORT[j];
+				grid.appendChild(header);
+			});
+
+			const mon = ws, sun = new Date(ws.getTime() + (state.days.length - 1) * 86400000);
+			document.getElementById("weekLabel").textContent = dtText(mon) + " ~ " + dtText(sun);
+
+			// 行：每个班次
+			state.shifts.forEach((shiftName, i) => {
+				const shiftCell = document.createElement("div");
+				
+shiftCell.className = "cell-shift";
+            shiftCell.innerHTML = "<div>" + (shiftName.name || "") + "</div><div>" + (shiftName.info || "") + "</div><div>" + (shiftName.time || "") + "</div>";
+				grid.appendChild(shiftCell);
+
+				state.days.forEach((dayName, j) => {
+					const cell = document.createElement("div");
+					cell.className = "cell";
+					cell.dataset.si = i; cell.dataset.dj = j;
+
+					const list = state.schedule[i + "_" + j] || [];
+					if (!list.length) {
+						const hint = document.createElement("div");
+						hint.className = "empty-hint"; hint.textContent = "＋";
+						cell.appendChild(hint);
+					} else {
+						list.forEach(tid => {
+							const t = taskById(tid);
+							if (!t) return;
+							const chip = document.createElement("div");
+							chip.className = "task-chip";
+							chip.style.background = t.color;
+							chip.style.color = textOn(t.color);
+							chip.textContent = t.name;
+							chip.title = (t.name || "") + (t.platform ? "\n" + t.platform : "") + (t.note ? "\n" + t.note : "");
+							chip.dataset.tid = tid; chip.dataset.si = i; chip.dataset.dj = j;
+							// 双击编辑任务属性
+							chip.addEventListener("dblclick", (e) => { e.stopPropagation(); openForm(tid); });
+							// 右键移除单个安排（自绘确认）
+							
+chip.addEventListener("contextmenu", (e) => {
+								e.preventDefault(); e.stopPropagation();
+								const arr = state.schedule[i + "_" + j] || [];
+								const idx = arr.indexOf(tid);
+								if (idx !== -1) { arr.splice(idx, 1); if (!arr.length) delete state.schedule[i + "_" + j]; }
+								save(); renderCalendar();
+								showToast("已移除安排：" + t.name);
+							});
+							cell.appendChild(chip);
+						});
+					}
+
+					// 点击格子：若有选中任务则放入（无拖拽时的兜底）
+					cell.addEventListener("click", () => {
+						if (editingId && taskById(editingId)) {
+							const key = i + "_" + j;
+							if (!state.schedule[key]) state.schedule[key] = [];
+							if (!state.schedule[key].includes(editingId)) state.schedule[key].push(editingId);
+							save(); renderAll();
+							showToast("已放入：" + taskById(editingId).name);
+						}
+					});
+
+					grid.appendChild(cell);
+				});
+			});
+		}
+
+		/* ==================== 手动拖拽（宿主兼容，不依赖原生 DnD） ==================== */
+		let drag = null;         // 当前拖拽任务
+		let dragMoved = false;   // 是否发生了位移
+		let suppressClick = false;  // 拖拽结束后抑制一次 click（避免重复放置/误选中）
+
+		// 从坐标找落在哪个格子
+		function cellFromPoint(x, y) {
+			let list;
+			if (document.elementsFromPoint) list = document.elementsFromPoint(x, y);
+			else list = [];
+			for (const el of list) if (el.classList && el.classList.contains("cell")) return el;
+			// 兜底：遍历格子矩形
+			const cells = document.querySelectorAll(".cell");
+			for (const c of cells) {
+				const r = c.getBoundingClientRect();
+				if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return c;
+			}
+			return null;
+		}
+
+		// 判断坐标是否落在某元素矩形内
+		function isOverEl(x, y, el) {
+			if (!el) return false;
+			const r = el.getBoundingClientRect();
+			return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+		}
+
+		function onMouseDown(e) {
+			if (e.button !== 0 || drag) return;
+			let tid = null, fromSi = null, fromDj = null, payload = null;
+
+			const chip = e.target.closest(".task-chip");
+			const card = e.target.closest(".task-card");
+			if (chip && !e.target.closest(".task-del")) {
+				// 格子内任务块：移动
+				tid = chip.dataset.tid; fromSi = chip.dataset.si; fromDj = chip.dataset.dj;
+				payload = "move:" + tid + ":" + fromSi + ":" + fromDj;
+			} else if (card && !e.target.closest(".task-del")) {
+				// 任务库卡片：拖入
+				tid = card.dataset.tid; payload = "task:" + tid;
+			}
+			if (!tid) return;
+
+			e.preventDefault();
+			const t = taskById(tid);
+			// 幽灵跟随元素
+			const ghost = document.createElement("div");
+			ghost.className = "drag-ghost";
+			ghost.style.background = t ? t.color : "#888";
+			ghost.style.color = textOn(t ? t.color : "#888");
+			ghost.textContent = t ? t.name : "";
+			document.body.appendChild(ghost);
+			// 初始定位
+			ghost.style.left = (e.clientX + 8) + "px";
+			ghost.style.top = (e.clientY + 8) + "px";
+
+			drag = { payload, ghost, startX: e.clientX, startY: e.clientY };
+			dragMoved = false;
+			document.body.classList.add("no-select");
+		}
+
+		function onMouseMove(e) {
+			if (!drag) return;
+			// 位移判定
+			if (!dragMoved && (Math.abs(e.clientX - drag.startX) > 4 || Math.abs(e.clientY - drag.startY) > 4)) dragMoved = true;
+			drag.ghost.style.left = (e.clientX + 8) + "px";
+			drag.ghost.style.top = (e.clientY + 8) + "px";
+
+			// 高亮悬停格
+			const over = cellFromPoint(e.clientX, e.clientY);
+			if (drag.over !== over) {
+				if (drag.over) drag.over.classList.remove("drop-target");
+				drag.over = over;
+				if (over) over.classList.add("drop-target");
+			}
+			// 悬停在垃圾箱上方时高亮
+			const bin = document.getElementById("trashBin");
+			if (bin) bin.classList.toggle("drop-target", isOverEl(e.clientX, e.clientY, bin));
+		}
+
+		function onMouseUp(e) {
+			if (!drag) return;
+			const over = cellFromPoint(e.clientX, e.clientY);
+			drag.ghost.remove();
+			if (drag.over) drag.over.classList.remove("drop-target");
+			document.getElementById("trashBin").classList.remove("drop-target");
+			document.body.classList.remove("no-select");
+
+			// 落到垃圾箱：删除整个任务（连带所有排班）
+			const bin = document.getElementById("trashBin");
+			const tid = (drag.payload || "").split(":")[1];
+			if (bin && tid && isOverEl(e.clientX, e.clientY, bin)) {
+				trashDrop(drag.payload);
+				suppressClick = true;
+			} else if (over) {
+				handleDrop(over.dataset.si, over.dataset.dj, drag.payload);
+				suppressClick = true;
+			}
+			if (dragMoved) suppressClick = true;
+			drag = null; dragMoved = false;
+		}
+
+		// 拖拽结束后抑制一次 native click（capture 阶段拦截，阻止格子/卡片重复触发）
+		document.addEventListener("click", function (e) {
+			if (suppressClick) { e.preventDefault(); e.stopPropagation(); suppressClick = false; }
+		}, true);
+
+		document.addEventListener("mousedown", onMouseDown);
+		document.addEventListener("mousemove", onMouseMove);
+		document.addEventListener("mouseup", onMouseUp);
+
+		/* ==================== 放置处理 ==================== */
+		function handleDrop(si, dj, data) {
+			if (!data) return;
+			const parts = data.split(":");
+			const kind = parts[0], tid = parts[1], fromSi = parts[2], fromDj = parts[3];
+			const key = si + "_" + dj;
+
+			if (kind === "task" && tid) {
+				// 从任务库拖入（或移动）
+				if (!(key in state.schedule)) state.schedule[key] = [];
+				if (!state.schedule[key].includes(tid)) state.schedule[key].push(tid);
+				showToast("已排入：" + (taskById(tid) ? taskById(tid).name : tid) + " → " + state.shifts[si].name + "·" + state.days[dj]);
+			} else if (kind === "move" && tid) {
+				const fromKey = fromSi + "_" + fromDj;
+				if (fromSi === si && fromDj === dj) return; // 原地
+				const arr = state.schedule[fromKey] || [];
+				const idx = arr.indexOf(tid);
+				if (idx !== -1) { arr.splice(idx, 1); if (!arr.length) delete state.schedule[fromKey]; }
+				if (!(key in state.schedule)) state.schedule[key] = [];
+				if (!state.schedule[key].includes(tid)) state.schedule[key].push(tid);
+				showToast("已移动：" + (taskById(tid) ? taskById(tid).name : tid));
+			}
+			save(); renderCalendar();
+		}
+
+		/* ==================== 任务增删改 ==================== */
+		
+
+/* ==================== 快速添加（左侧内联） ==================== */
+function addQuick() {
+	const name = document.getElementById("newTaskName").value.trim();
+	if (!name) { showToast("请输入任务名称"); return; }
+	state.tasks.push({ id: uid(), name, color: quickColor, platform: "", date: "", note: "" });
+	document.getElementById("newTaskName").value = "";
+	save(); renderTasks();
+	showToast("已添加：" + name);
+}
+function cycleColor() {
+	const idx = PALETTE.indexOf(quickColor);
+	quickColor = PALETTE[(idx + 1) % PALETTE.length];
+	document.getElementById("newTaskColor").style.background = quickColor;
+}
+function renderQuickColor() {
+	document.getElementById("newTaskColor").style.background = quickColor;
+}
+
+
+function trashDrop(data) {
+  const parts = (data || "").split(":");
+  const kind = parts[0], tid = parts[1], si = parts[2], dj = parts[3];
+  // 只处理来自日历格子的实例（move），任务库卡片(track task)直接拖入垃圾桶不删除
+  if (kind !== "move" || !tid) { showToast("垃圾桶用于移除已排入日历的任务实例"); return; }
+  const key = si + "_" + dj;
+  const arr = state.schedule[key] || [];
+  const idx = arr.indexOf(tid);
+  if (idx !== -1) { arr.splice(idx, 1); if (!arr.length) delete state.schedule[key]; }
+  save(); renderCalendar();
+  showToast("已移除该实例：" + (taskById(tid) ? taskById(tid).name : tid));
+}
+function deleteTask(id) {
+
+			const t = taskById(id);
+			state.tasks = state.tasks.filter(x => x.id !== id);
+			for (const key in state.schedule) {
+				const arr = state.schedule[key];
+				const idx = arr.indexOf(id);
+				if (idx !== -1) { arr.splice(idx, 1); if (!arr.length) delete state.schedule[key]; }
+			}
+			if (editingId === id) editingId = null;
+			save(); renderAll();
+			showToast("已删除任务：" + (t ? t.name : ""));
+		}
+		function openForm(taskId) {
+			editingId = taskId || null;
+			const t = taskId ? taskById(taskId) : null;
+			document.getElementById("formTitle").textContent = t ? "编辑任务" : "添加任务";
+			document.getElementById("fName").value = t ? (t.name || "") : "";
+			document.getElementById("fPlatform").value = t ? (t.platform || "") : "";
+			document.getElementById("fDate").value = t ? (t.date || "") : "";
+			document.getElementById("fNote").value = t ? (t.note || "") : "";
+			pickedColor = t ? t.color : PALETTE[0];
+			renderPalette();
+			document.getElementById("formMask").classList.add("show");
+			document.getElementById("fName").focus();
+		}
+		function closeForm() {
+			document.getElementById("formMask").classList.remove("show");
+			editingId = null;
+			renderAll();
+		}
+		function renderPalette() {
+			const pal = document.getElementById("fPalette");
+			pal.innerHTML = "";
+			PALETTE.forEach(c => {
+				const sw = document.createElement("div");
+				sw.className = "swatch" + (c === pickedColor ? " active" : "");
+				sw.style.background = c;
+				sw.addEventListener("click", () => { pickedColor = c; renderPalette(); });
+				pal.appendChild(sw);
+			});
+		}
+		function saveForm() {
+			const name = document.getElementById("fName").value.trim();
+			if (!name) { showToast("请输入任务名称"); return; }
+			const platform = document.getElementById("fPlatform").value.trim();
+			const date = document.getElementById("fDate").value;
+			const note = document.getElementById("fNote").value.trim();
+
+			if (editingId) {
+				const t = taskById(editingId);
+				if (t) { t.name = name; t.color = pickedColor; t.platform = platform; t.date = date; t.note = note; }
+			} else {
+				state.tasks.push({ id: uid(), name, color: pickedColor, platform, date, note });
+			}
+			editingId = null;
+			save(); closeForm();
+			showToast("任务已保存：" + name);
+		}
+
+		/* ==================== 周切换 / 自定义 ==================== */
+		function prevWeek() { weekOffset--; renderCalendar(); }
+		function nextWeek() { weekOffset++; renderCalendar(); }
+		function thisWeek() { weekOffset = 0; renderCalendar(); }
+
+function openSettings() {
+  renderShiftEditor();
+  renderDayEditor();
+  document.getElementById("settingMask").classList.add("show");
+}
+
+function renderShiftEditor() {
+  const box = document.getElementById("shiftEditor");
+  box.innerHTML = "";
+  state.shifts.forEach((s) => addShiftRow(box, s));
+  const addBtn = document.createElement("button");
+  addBtn.className = "btn"; addBtn.textContent = "+ 添加时间段";
+  addBtn.addEventListener("click", () => addShiftRow(box, null));
+  box.appendChild(addBtn);
+}
+
+function addShiftRow(box, s) {
+  const row = document.createElement("div");
+  row.className = "setting-row setting-col";
+  const n = el("input", "input shift-name", s ? (s.name || "") : "", "节次名，如：第一大节");
+  const f = el("input", "input shift-info", s ? (s.info || "") : "", "小节，如：（01,02小节）");
+  const t = el("input", "input shift-time", s ? (s.time || "") : "", "时间，如：08:20–10:00");
+  const del = document.createElement("button");
+  del.className = "btn row-del"; del.textContent = "✕";
+  del.addEventListener("click", () => box.removeChild(row));
+  row.append(n, f, t, del);
+  box.appendChild(row);
+}
+
+function el(tag, cls, val, ph) {
+  const e = document.createElement(tag);
+  e.className = cls;
+  e.value = val || "";
+  e.placeholder = ph || "";
+  return e;
+}
+
+function renderDayEditor() {
+  const box = document.getElementById("dayEditor");
+  box.innerHTML = "";
+  state.days.forEach((d) => {
+    const row = document.createElement("div");
+    row.className = "setting-row";
+    const inp = el("input", "input", d, "星期名");
+    const del = document.createElement("button");
+    del.className = "btn row-del"; del.textContent = "✕";
+    del.addEventListener("click", () => box.removeChild(row));
+    row.append(inp, del);
+    box.appendChild(row);
+  });
+  const addBtn = document.createElement("button");
+  addBtn.className = "btn"; addBtn.textContent = "+ 添加星期列";
+  addBtn.addEventListener("click", () => {
+    const row = document.createElement("div");
+    row.className = "setting-row";
+    const inp = el("input", "input", "", "星期名，如：周一");
+    const del = document.createElement("button");
+    del.className = "btn row-del"; del.textContent = "✕";
+    del.addEventListener("click", () => box.removeChild(row));
+    row.append(inp, del);
+    box.appendChild(row);
+  });
+  box.appendChild(addBtn);
+}
+
+function closeSettings() {
+  document.getElementById("settingMask").classList.remove("show");
+}
+
+function saveSettings() {
+  const shifts = [];
+  document.querySelectorAll("#shiftEditor .setting-row").forEach((row) => {
+    const n = row.querySelector(".shift-name");
+    const f = row.querySelector(".shift-info");
+    const t = row.querySelector(".shift-time");
+    if ((n && n.value.trim()) || (f && f.value.trim()) || (t && t.value.trim())) {
+      shifts.push({ name: (n && n.value.trim()) || "", info: (f && f.value.trim()) || "", time: (t && t.value.trim()) || "" });
+    }
+  });
+  const days = [];
+  document.querySelectorAll("#dayEditor .setting-row").forEach((row) => {
+    const inp = row.querySelector("input");
+    if (inp && inp.value.trim()) days.push(inp.value.trim());
+  });
+  if (!shifts.length || !days.length) { showToast("时间段和星期至少各保留一项"); return; }
+  for (const key in state.schedule) {
+    const si = Number(key.split("_")[0]), dj = Number(key.split("_")[1]);
+    if (!shifts[si] || !days[dj]) delete state.schedule[key];
+  }
+  state.shifts = shifts;
+  state.days = days.slice(0, 12);
+  save(); closeSettings(); renderAll();
+  showToast("自定义已保存：" + state.shifts.length + " 个时间段 / " + state.days.length + " 列");
+}
+
+function exportData() {
+
+			const json = JSON.stringify(state, null, 2);
+			try {
+				const blob = new Blob([json], { type: "application/json" });
+				const a = document.createElement("a");
+				a.href = URL.createObjectURL(blob);
+				a.download = "my-calendar-backup.json";
+				a.click();
+				URL.revokeObjectURL(a.href);
+			} catch (e) { console.warn("下载受限:", e); }
+			try { if (navigator.clipboard) navigator.clipboard.writeText(json); } catch (e) {}
+			showToast("排班数据已导出");
+		}
+		function importData() {
+			const file = document.getElementById("importFile").files && document.getElementById("importFile").files[0];
+			if (!file) return;
+			const reader = new FileReader();
+			reader.onload = () => {
+				try {
+					const obj = JSON.parse(reader.result);
+					if (!obj || !Array.isArray(obj.tasks)) { showToast("文件格式不正确"); return; }
+					state = {
+						tasks: obj.tasks,
+						shifts: (Array.isArray(obj.shifts) && obj.shifts.length && !obj.shifts.some(x => typeof x === "string")) ? obj.shifts : TIME_SLOTS,
+						days: obj.days || state.days,
+						schedule: obj.schedule || {},
+					};
+					save(); renderAll();
+					showToast("导入成功");
+				} catch (e) { showToast("解析失败：不是有效 JSON"); }
+				document.getElementById("importFile").value = "";
+			};
+			reader.readAsText(file);
+		}
+
+		/* ==================== 渲染入口 ==================== */
+		function renderAll() { renderTasks(); renderCalendar(); }
+
+		/* ==================== 事件绑定（集中处理，宿主内联 handler 不可靠） ==================== */
+		function bindEvents() {
+			
+document.getElementById("btnAddQuick").addEventListener("click", addQuick);
+document.getElementById("newTaskName").addEventListener("keydown", (e) => { if (e.key === "Enter") addQuick(); });
+document.getElementById("newTaskColor").addEventListener("click", cycleColor);
+			document.getElementById("searchInput").addEventListener("input", () => renderTasks());
+			document.getElementById("btnExport").addEventListener("click", exportData);
+			document.getElementById("btnImport").addEventListener("click", () => document.getElementById("importFile").click());
+			document.getElementById("importFile").addEventListener("change", importData);
+			document.getElementById("btnSettings").addEventListener("click", openSettings);
+			document.getElementById("btnPrev").addEventListener("click", prevWeek);
+			document.getElementById("btnNext").addEventListener("click", nextWeek);
+			document.getElementById("btnToday").addEventListener("click", thisWeek);
+
+			// 表单弹窗
+			document.getElementById("fSave").addEventListener("click", saveForm);
+			document.getElementById("fCancel").addEventListener("click", closeForm);
+			document.getElementById("formMask").addEventListener("click", (e) => { if (e.target.id === "formMask") closeForm(); });
+
+			// 设置弹窗
+			document.getElementById("sSave").addEventListener("click", saveSettings);
+			document.getElementById("sCancel").addEventListener("click", closeSettings);
+			document.getElementById("settingMask").addEventListener("click", (e) => { if (e.target.id === "settingMask") closeSettings(); });
+
+			// 确认框
+			document.getElementById("confirmOk").addEventListener("click", () => { const cb = confirmCb; closeConfirm(); if (cb) cb(); });
+			document.getElementById("confirmCancel").addEventListener("click", closeConfirm);
+			document.getElementById("confirmMask").addEventListener("click", (e) => { if (e.target.id === "confirmMask") closeConfirm(); });
+		}
+
+		/* ==================== 启动 ==================== */
+		window.addEventListener("DOMContentLoaded", function () {
+			console.log("📅 MyCalendar 加载完成");
+			setTimeout(initWebChannel, 100);
+			loadData();
+			
+bindEvents();
+renderAll();
+renderQuickColor();
+			// 每分钟校正表头日期（跨天时）
+			setInterval(() => renderCalendar(), 60000);
+		});
+	</script>
+</body>
+</html>
